@@ -102,8 +102,13 @@ $ui = @'
         return titleMatches(heading) && /^album\s*[•·]/u.test(text(el).slice(heading.length).trim());
     });
     const path = location.pathname || '';
-    const catalog = e.browse && [...document.querySelectorAll('.catalog-content .masthead h2,.catalog-content .masthead h1')]
-        .find(el => visible(el) && titleMatches(text(el)))?.closest('.catalog-content');
+    const queryMatch = !!input && norm(input.value) === norm(e.query);
+    const mastSelector = '.masthead,[data-testid="masthead"],[role="masthead"]';
+    const catalogSelector = '.catalog-content,[data-testid="catalog-content"],[role="catalog-content"],.naboo-catalog';
+    const heading = e.browse && [...document.querySelectorAll('.catalog-content .masthead h2,h1,h2,[role="heading"]')]
+        .find(el => visible(el) && titleMatches(text(el)) && el.closest(mastSelector));
+    const mast = heading && heading.closest(mastSelector);
+    const catalog = heading && (heading.closest(catalogSelector) || heading.closest('section')?.parentElement);
     const onAlbum = !!catalog || (/\/album\/\d+\/?$/.test(path) && e.browse);
     const onSearch = /\/search\//.test(path) && e.browse;
     if (!exact.length && (albumFirst || onAlbum || onSearch)) {
@@ -118,14 +123,14 @@ $ui = @'
             if (artists.length && artistMatches(text(artists[0]))) rows.add(row);
         }
     }
-    const grid = '.datagrid-row,[role="row"],tr,[data-testid="track_item"],[data-testid="track_row"],[data-testid="tracklist_row"]';
-    const gridRows = onAlbum || onSearch ? [...(catalog || document).querySelectorAll(grid)].filter(visible) : [];
+    const grid = '.datagrid-row,.row,[data-testid="row"],[role="row"],tr,[data-testid="track_item"],[data-testid="track_row"],[data-testid="tracklist_row"]';
+    const gridRows = onAlbum || onSearch || (queryMatch && !exact.length) ? [...(catalog || document).querySelectorAll(grid)].filter(visible) : [];
     // Desktop can keep /us/ and render a div-based list without row roles.
     if (catalog) {
-        for (const el of catalog.querySelectorAll('p,span,a,div,h3,h4,strong,button')) {
-            if (el.childElementCount || !visible(el) || !titleMatches(text(el)) || el.closest('.masthead')) continue;
+        for (const el of catalog.querySelectorAll('p,span,a,div,h2,h3,h4,strong,button')) {
+            if (el.childElementCount || !visible(el) || !titleMatches(text(el)) || el.closest(mastSelector)) continue;
             for (let row=el.parentElement; row && row!==catalog; row=row.parentElement) {
-                if (row.querySelector('.masthead')) break;
+                if (row.querySelector(mastSelector)) break;
                 const times = text(row).match(/\b\d{1,2}:\d\d\b/g) || [];
                 if (times.length > 1) break;
                 if (times.length && row.querySelector('button,[role="button"]')) {
@@ -135,15 +140,28 @@ $ui = @'
             }
         }
     }
+    const desktop = new Map();
+    const single = !!mast && /\b1 track\b/.test(text(mast)) &&
+        [...mast.querySelectorAll('a,span,p')].some(a => visible(a) && artistMatches(text(a)));
     for (const row of gridRows) {
-        const cells = [...row.querySelectorAll('span,a,[role="gridcell"],td,div,p,h3,h4,strong,button')].filter(visible);
+        const labels = [...row.querySelectorAll('h2.title,h2[data-testid="title"],h2[role="title"]')].filter(el => el.tagName === 'H2' && visible(el));
+        if (labels.length && (labels.length !== 1 || !titleMatches(text(labels[0])))) {
+            rows.delete(row);
+            continue;
+        }
+        const cells = [...row.querySelectorAll('span,a,[role="gridcell"],td,div,p,h2,h3,h4,strong,button')].filter(visible);
         const title = cells.find(el => titleMatches(text(el)) && !el.closest('a[href*="/album/"],a[href*="/artist/"],.cell-album'));
         const artist = cells.find(el => artistMatches(text(el)) && !el.closest('a[href*="/album/"]'));
-        const solo = catalog && /\b1 track\b/.test(text(catalog.querySelector('.masthead'))) &&
-            [...catalog.querySelectorAll('.masthead a[href*="/artist/"]')].some(a => artistMatches(text(a)));
-        if (title && (artist || solo) && /\b\d{1,2}:\d\d\b/.test(text(row))) rows.add(row);
+        if (title && (artist || single) && (labels.length || /\b\d{1,2}:\d\d\b/.test(text(row)))) {
+            rows.add(row);
+            if (labels.length && artist) desktop.set(row, [text(labels[0]), text(artist)].join('|'));
+        }
     }
-    const card = exact.length === 1 ? exact[0] : !exact.length && rows.size === 1 ? [...rows][0] : null;
+    // Multiple releases may have identical visible title and artist. Respect result order.
+    const equivalent = rows.size > 1 && desktop.size === rows.size && new Set(desktop.values()).size === 1;
+    // Only use the header if the matching release explicitly lists exactly one track.
+    const singleHeader = single && catalog && !rows.size && !gridRows.length && !cards.length ? mast : null;
+    const card = exact.length === 1 ? exact[0] : !exact.length && (rows.size === 1 || equivalent) ? [...rows][0] : singleHeader;
     const buttons = card ? [...card.querySelectorAll('button[aria-label]')].filter(b =>
         visible(b) && /^(play|слушать|воспроизвести|abspielen|wiedergabe|lecture|reproducir|lejátszás)$/u.test(norm(b.getAttribute('aria-label')))) : [];
     if (!buttons.length && rows.has(card)) {
@@ -157,26 +175,34 @@ $ui = @'
     const media = navigator.mediaSession?.metadata;
     const playing = [...document.querySelectorAll('[data-testid="play_button_pause"]')].some(visible);
     const correctTrack = titleMatches(media?.title) && artistMatches(media?.artist);
-    const queryMatch = !!input && norm(input.value) === norm(e.query);
-    const ready = !!card && !!button && !button.disabled && button.getAttribute('aria-disabled') !== 'true' && (queryMatch || (rows.has(card) && (onAlbum || onSearch)));
+    const ready = !!card && !!button && !button.disabled && button.getAttribute('aria-disabled') !== 'true' && (queryMatch || card === singleHeader || (rows.has(card) && (onAlbum || onSearch)));
     const state = {path:location.pathname, pageTitle:document.title, searchField:!!input,
         albumFirst, matchingRows:rows.size, playButtons:buttons.length, queryMatch, focused:document.activeElement === input && !!input,
         topResults:cards.map(el=>String(el.innerText || el.textContent).trim().slice(0,200)),
         exactResult:!!card, ready, track:media?.title ?? null, artist:media?.artist ?? null, correctTrack, playing,
         clicked:false};
     state.catalog = !!catalog;
+    state.single = single;
+    state.singleHeader = !!singleHeader;
+    state.browse = !!e.browse;
+    if (mode === 'hover' && rows.has(card) && !button && (queryMatch || onAlbum || onSearch)) {
+        card.scrollIntoView({block:'nearest'});
+        const rect = card.getBoundingClientRect();
+        const x = Math.round(rect.left + Math.min(24,rect.width/2)), y = Math.round(rect.top + rect.height/2);
+        if (card.contains(document.elementFromPoint(x,y))) state.hover = {x,y};
+    }
     state.gridRows = gridRows.length;
     if (mode === 'diagnose') {
         // Structure only: never log HTML, URLs, input values or account details.
         const nodes = [...document.querySelectorAll('span,a,div,h1,h2,h3,h4,p,strong,button')].filter(el =>
             visible(el) && !el.childElementCount && titleMatches(text(el))).slice(0,6);
-        state.rowInfo = gridRows.slice(0,4).map(row => [...row.querySelectorAll('button,[role="button"]')]
+        state.rowInfo = gridRows.filter(row => rows.has(row) || text(row).includes(norm(e.title).split(' (')[0])).slice(0,4).map(row => [...row.querySelectorAll('button,[role="button"]')]
             .map(b => [b.getAttribute('data-testid'),b.getAttribute('aria-label'),b.getAttribute('title')].join('|').slice(0,75)).join(',').slice(0,200));
         state.structure = nodes.map(el => {
             const trail = [];
             for (let i=0; el && i<6; i++,el=el.parentElement) {
-                trail.push([el.tagName,el.getAttribute('data-testid'),el.getAttribute('role'),
-                    ...Array.from(el.classList).slice(0,2)].filter(Boolean).join('.').slice(0,90));
+                trail.push([el.tagName,'test='+el.getAttribute('data-testid'),'role='+el.getAttribute('role'),
+                    'class='+Array.from(el.classList).slice(0,2).join('.')].join(' ').slice(0,110));
             }
             return trail.join(' > ');
         });
@@ -223,7 +249,7 @@ function Get-Ui([string]$Mode = 'inspect') {
 }
 function Show-State($state) {
     Write-Host ('path={0}; searchField={1}; queryMatch={2}; focused={3}; exactResult={4}; ready={5}' -f $state.path,$state.searchField,$state.queryMatch,$state.focused,$state.exactResult,$state.ready)
-    Write-Host "albumFirst=$($state.albumFirst) matchingRows=$($state.matchingRows) playButtons=$($state.playButtons) gridRows=$($state.gridRows) catalog=$($state.catalog)"
+    Write-Host "albumFirst=$($state.albumFirst) matchingRows=$($state.matchingRows) playButtons=$($state.playButtons) gridRows=$($state.gridRows) catalog=$($state.catalog) browse=$($state.browse) single=$($state.single) header=$($state.singleHeader)"
     foreach ($info in $state.rowInfo) { Write-Host "Row controls: $info" }
     foreach ($line in $state.structure) { Write-Host "Title DOM: $line" }
     foreach ($result in $state.topResults) { Write-Host "Top result: $result" }
@@ -290,6 +316,14 @@ try {
             Send-Key 'Enter' 13
             $deadline = (Get-Date).AddSeconds(12)
             do { Start-Sleep -Milliseconds 400; $state = Get-Ui } until ($state.ready -or (Get-Date) -ge $deadline)
+        }
+    }
+    if (!$state.ready -and $state.matchingRows -gt 0) {
+        $state = Get-Ui 'hover'
+        if ($state.hover) {
+            $null = Invoke-Cdp 'Input.dispatchMouseEvent' @{type='mouseMoved';x=$state.hover.x;y=$state.hover.y}
+            Start-Sleep -Milliseconds 400
+            $state = Get-Ui
         }
     }
     if (!$state.ready) { $state = Get-Ui 'diagnose' }
