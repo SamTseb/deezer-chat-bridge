@@ -141,12 +141,34 @@ $ui = @'
         }
     }
     const desktop = new Map();
+    const namedButtons = new Map();
+    // Try each separator: either the title or the artist can contain " by ".
+    const playCredit = label => {
+        if (!label.startsWith('play ')) return false;
+        for (let i=label.indexOf(' by ',5); i>=0; i=label.indexOf(' by ',i+1)) {
+            if (titleMatches(label.slice(5,i)) && artistMatches(label.slice(i+4))) return true;
+        }
+        return false;
+    };
     const single = !!mast && /\b1 track\b/.test(text(mast)) &&
         [...mast.querySelectorAll('a,span,p')].some(a => visible(a) && artistMatches(text(a)));
     for (const row of gridRows) {
         const labels = [...row.querySelectorAll('h2.title,h2[data-testid="title"],h2[role="title"]')].filter(el => el.tagName === 'H2' && visible(el));
         if (labels.length && (labels.length !== 1 || !titleMatches(text(labels[0])))) {
             rows.delete(row);
+            continue;
+        }
+        const named = [...row.querySelectorAll('button[aria-label],[role="button"][aria-label]')]
+            .map(b => [b,norm(b.getAttribute?.('aria-label'))])
+            .filter(([,label]) => label.startsWith('play ') && label.includes(' by '));
+        if (named.length) {
+            rows.delete(row);
+            if (named.length === 1 && playCredit(named[0][1])) {
+                const [control,credit] = named[0];
+                rows.add(row);
+                desktop.set(row,credit);
+                namedButtons.set(row,control);
+            }
             continue;
         }
         const cells = [...row.querySelectorAll('span,a,[role="gridcell"],td,div,p,h2,h3,h4,strong,button')].filter(visible);
@@ -162,9 +184,10 @@ $ui = @'
     // Only use the header if the matching release explicitly lists exactly one track.
     const singleHeader = single && catalog && !rows.size && !gridRows.length && !cards.length ? mast : null;
     const card = exact.length === 1 ? exact[0] : !exact.length && (rows.size === 1 || equivalent) ? [...rows][0] : singleHeader;
-    const buttons = card ? [...card.querySelectorAll('button[aria-label]')].filter(b =>
+    const namedButton = namedButtons.get(card);
+    const buttons = namedButton ? (visible(namedButton) ? [namedButton] : []) : card ? [...card.querySelectorAll('button[aria-label]')].filter(b =>
         visible(b) && /^(play|слушать|воспроизвести|abspielen|wiedergabe|lecture|reproducir|lejátszás)$/u.test(norm(b.getAttribute('aria-label')))) : [];
-    if (!buttons.length && rows.has(card)) {
+    if (!namedButton && !buttons.length && rows.has(card)) {
         for (const b of card.querySelectorAll('button,[role="button"]')) {
             const label = norm(b.getAttribute('aria-label') || b.getAttribute('title'));
             if (visible(b) && (label === 'play' || label === 'play ' + norm(e.title) ||
@@ -181,6 +204,7 @@ $ui = @'
         topResults:cards.map(el=>String(el.innerText || el.textContent).trim().slice(0,200)),
         exactResult:!!card, ready, track:media?.title ?? null, artist:media?.artist ?? null, correctTrack, playing,
         clicked:false};
+    state.namedRows = namedButtons.size;
     state.catalog = !!catalog;
     state.single = single;
     state.singleHeader = !!singleHeader;
@@ -249,7 +273,7 @@ function Get-Ui([string]$Mode = 'inspect') {
 }
 function Show-State($state) {
     Write-Host ('path={0}; searchField={1}; queryMatch={2}; focused={3}; exactResult={4}; ready={5}' -f $state.path,$state.searchField,$state.queryMatch,$state.focused,$state.exactResult,$state.ready)
-    Write-Host "albumFirst=$($state.albumFirst) matchingRows=$($state.matchingRows) playButtons=$($state.playButtons) gridRows=$($state.gridRows) catalog=$($state.catalog) browse=$($state.browse) single=$($state.single) header=$($state.singleHeader)"
+    Write-Host "albumFirst=$($state.albumFirst) matchingRows=$($state.matchingRows) playButtons=$($state.playButtons) gridRows=$($state.gridRows) namedRows=$($state.namedRows) catalog=$($state.catalog) browse=$($state.browse) single=$($state.single) header=$($state.singleHeader)"
     foreach ($info in $state.rowInfo) { Write-Host "Row controls: $info" }
     foreach ($line in $state.structure) { Write-Host "Title DOM: $line" }
     foreach ($result in $state.topResults) { Write-Host "Top result: $result" }
@@ -291,7 +315,7 @@ try {
             $state = Get-Ui
         }
         $searchText = "$Artist $Title"
-        if (!$state.ready -and $state.queryMatch -and $Title -match '\(Radio Edit\)$') {
+        if (!$state.ready -and !$state.namedRows -and $state.queryMatch -and $Title -match '\(Radio Edit\)$') {
             Show-State $state
             $state = Get-Ui 'focus'
             if (!$state.focused) { throw 'Search input could not be focused.' }
@@ -301,7 +325,7 @@ try {
             $deadline = (Get-Date).AddSeconds(3)
             do { Start-Sleep -Milliseconds 400; $state = Get-Ui } until ($state.ready -or (Get-Date) -ge $deadline)
         }
-        if (!$state.ready -and $state.albumFirst -and $state.queryMatch) {
+        if (!$state.ready -and !$state.namedRows -and $state.albumFirst -and $state.queryMatch) {
             Show-State $state
             $state = Get-Ui 'browse'
             if ($state.opened) {
@@ -311,7 +335,7 @@ try {
                 do { Start-Sleep -Milliseconds 400; $state = Get-Ui } until ($state.ready -or (Get-Date) -ge $deadline)
             }
         }
-        if (!$state.ready -and $state.focused -and $state.queryMatch) {
+        if (!$state.ready -and !$state.namedRows -and $state.focused -and $state.queryMatch) {
             Write-Host 'Submitting query with Enter.'
             Send-Key 'Enter' 13
             $deadline = (Get-Date).AddSeconds(12)
