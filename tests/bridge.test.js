@@ -146,3 +146,34 @@ test('SUPERPOWER: open album heading, then find track after search field clears'
   run('play',true);
   assert.deepEqual(clicks,['heading','track']);
 });
+
+test('Desktop /us/ catalog after album click: find an unmarked row by duration', () => {
+  const clicks = [];
+  const node = innerText => ({innerText,getClientRects:()=>[1],closest:()=>null});
+  const title = node('SUPERPOWER');
+  const artist = node('VALORANT');
+  const play = {...node(''),getAttribute:k=>k==='aria-label'?'Play':null,click:()=>clicks.push('track')};
+  const row = {...node('1 SUPERPOWER VALORANT 2:30'),querySelector:s=>s==='.masthead'?null:play,
+    querySelectorAll:s=>s.startsWith('span')?[title,artist]:[play]};
+  title.parentElement = row;
+  const catalog = {querySelector:()=>null,querySelectorAll:s=>s.startsWith('p,')?[title]:[]};
+  const heading = {...node('SUPERPOWER'),closest:()=>catalog};
+  const run = () => vm.runInNewContext(ui,{
+    MODE_JSON:'play', EXPECTED_JSON:{title:'SUPERPOWER',artist:'VALORANT',query:'VALORANT SUPERPOWER',browse:true},
+    navigator:{},getComputedStyle:()=>({}), location:{origin:'https://www.deezer.com',pathname:'/us/'},
+    document:{querySelectorAll:s=>s.startsWith('.catalog-content')?[heading]:[]}
+  });
+  run();
+  assert.deepEqual(clicks,['track']);
+  artist.innerText = 'Other';
+  run();
+  assert.deepEqual(clicks,['track']);
+});
+test('In-Grid: preserve Radio Edit across punctuation variants and reject other versions', () => {
+  const e = {artist:'In-Grid',title:'Tu Es Foutu (Radio Edit)',query:'In-Grid Tu Es Foutu Radio Edit'};
+  const run = title => simulate('Track • In Grid','Play',e.query,e,title);
+  assert.equal(run('Tu es foutu - Radio Edit'),1);
+  assert.equal(run('Tu es foutu [Radio Edit]'),1);
+  assert.equal(run('Tu es foutu'),0);
+  assert.equal(run('Tu es foutu (Club Mix)'),0);
+});
