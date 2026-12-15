@@ -81,6 +81,7 @@ $ui = @'
         const actual = norm(value), wanted = norm(e.artist);
         const primary = actual.split(/,\s*| feat\.? | featuring /u)[0];
         return actual === wanted || primary === wanted ||
+            (wanted === 'psy' && primary === '싸이 (psy)') ||
             (wanted === 'valorant' && (primary === 'valorant music' || primary.startsWith('valorant music & ')) && norm(e.title) === 'superpower');
     };
     const exact = cards.filter(el => {
@@ -98,32 +99,84 @@ $ui = @'
         const heading = text(el.querySelector('h2, h1, [role="heading"]'));
         return titleMatches(heading) && /^album\s*[•·]/u.test(text(el).slice(heading.length).trim());
     });
-    if (!exact.length && albumFirst) {
-        const selector = '[data-testid="track_item"],[data-testid="track_row"],[role="row"],[role="option"],li,tr,.datagrid-row';
-        for (const el of document.querySelectorAll('a[href*="/track/"],[data-testid="track_title"],[data-testid="track_name"]')) {
+    const path = location.pathname || '';
+    const onAlbum = /\/album\/\d+\/?$/.test(path) && e.browse;
+    const onSearch = /\/search\//.test(path) && e.browse;
+    if (!exact.length && (albumFirst || onAlbum || onSearch)) {
+        const selector = '[data-testid="track_item"],[data-testid="track_row"],[role="row"],[role="option"],li,tr,.datagrid-row,[data-testid="tracklist_row"],[data-testid="track"]';
+        for (const el of document.querySelectorAll('a[href*="/track/"],[data-testid="track_title"],[data-testid="track_name"],.cell-title .ellipsis,[data-testid="track_title_link"]')) {
             if (!visible(el) || !titleMatches(text(el))) continue;
             const row = el.closest(selector);
             if (!row || cards.some(c => c.contains(row) || row.contains(c))) continue;
-            if ([...row.querySelectorAll('a[href*="/track/"],[data-testid="track_title"],[data-testid="track_name"]')]
+            if ([...row.querySelectorAll('a[href*="/track/"],[data-testid="track_title"],[data-testid="track_name"],.cell-title .ellipsis,[data-testid="track_title_link"]')]
                 .some(other => visible(other) && text(other) && !titleMatches(text(other)))) continue;
             const artists = [...row.querySelectorAll('a[href*="/artist/"],[data-testid="artist_name"]')].filter(visible);
             if (artists.length && artistMatches(text(artists[0]))) rows.add(row);
         }
     }
-    const card = exact.length === 1 ? exact[0] : rows.size === 1 ? [...rows][0] : null;
+    const grid = '.datagrid-row,[role="row"],tr,[data-testid="track_item"],[data-testid="track_row"],[data-testid="tracklist_row"]';
+    const gridRows = onAlbum || onSearch ? [...document.querySelectorAll(grid)].filter(visible) : [];
+    for (const row of gridRows) {
+        const cells = [...row.querySelectorAll('span,a,[role="gridcell"],td,div')].filter(visible);
+        const title = cells.find(el => titleMatches(text(el)) && !el.closest('a[href*="/album/"],a[href*="/artist/"],.cell-album'));
+        const artist = cells.find(el => artistMatches(text(el)) && !el.closest('a[href*="/album/"]'));
+        if (title && artist && /\b\d{1,2}:\d\d\b/.test(text(row))) rows.add(row);
+    }
+    const card = exact.length === 1 ? exact[0] : !exact.length && rows.size === 1 ? [...rows][0] : null;
     const buttons = card ? [...card.querySelectorAll('button[aria-label]')].filter(b =>
         visible(b) && /^(play|слушать|воспроизвести|abspielen|wiedergabe|lecture|reproducir|lejátszás)$/u.test(norm(b.getAttribute('aria-label')))) : [];
+    if (!buttons.length && rows.has(card)) {
+        for (const b of card.querySelectorAll('button,[role="button"]')) {
+            const label = norm(b.getAttribute('aria-label') || b.getAttribute('title'));
+            if (visible(b) && (label === 'play' || label === 'play ' + norm(e.title) ||
+                (!label && ['play_button_play','track_play'].includes(b.getAttribute('data-testid'))))) buttons.push(b);
+        }
+    }
     const button = buttons.length === 1 ? buttons[0] : null;
     const media = navigator.mediaSession?.metadata;
     const playing = [...document.querySelectorAll('[data-testid="play_button_pause"]')].some(visible);
     const correctTrack = titleMatches(media?.title) && artistMatches(media?.artist);
     const queryMatch = !!input && norm(input.value) === norm(e.query);
-    const ready = !!card && !!button && !button.disabled && button.getAttribute('aria-disabled') !== 'true' && queryMatch;
+    const ready = !!card && !!button && !button.disabled && button.getAttribute('aria-disabled') !== 'true' && (queryMatch || (rows.has(card) && (onAlbum || onSearch)));
     const state = {path:location.pathname, pageTitle:document.title, searchField:!!input,
         albumFirst, matchingRows:rows.size, playButtons:buttons.length, queryMatch, focused:document.activeElement === input && !!input,
         topResults:cards.map(el=>String(el.innerText || el.textContent).trim().slice(0,200)),
         exactResult:!!card, ready, track:media?.title ?? null, artist:media?.artist ?? null, correctTrack, playing,
         clicked:false};
+    state.gridRows = gridRows.length;
+    if (mode === 'diagnose') {
+        // Structure only: never log HTML, URLs, input values or account details.
+        const nodes = [...document.querySelectorAll('span,a,div,h1,h2,button')].filter(el =>
+            visible(el) && !el.childElementCount && titleMatches(text(el))).slice(0,6);
+        state.structure = nodes.map(el => {
+            const trail = [];
+            for (let i=0; el && i<6; i++,el=el.parentElement) {
+                trail.push([el.tagName,el.getAttribute('data-testid'),el.getAttribute('role'),
+                    ...Array.from(el.classList).slice(0,2)].filter(Boolean).join('.').slice(0,90));
+            }
+            return trail.join(' > ');
+        });
+    }
+    if (mode === 'browse' && queryMatch && albumFirst && !ready) {
+        const link = [...document.querySelectorAll('a[href*="/search/"]')].find(a => {
+            if (!visible(a) || a.origin !== location.origin || a.target === '_blank') return false;
+            const m = a.pathname.match(/\/search\/([^/]+)(?:\/track)?\/?$/);
+            try { return m && norm(decodeURIComponent(m[1])) === norm(e.query); } catch { return false; }
+        });
+        if (link) { link.click(); return {...state,opened:'search'}; }
+        const albums = cards.filter(el => {
+            const heading = text(el.querySelector('h2, h1, [role="heading"]'));
+            const match = text(el).slice(heading.length).trim().match(/^album\s*[•·]\s*(.+)$/);
+            return titleMatches(heading) && match && artistMatches(match[1]);
+        });
+        if (albums.length === 1) {
+            const heading = albums[0].querySelector('h2, h1, [role="heading"]');
+            if (!heading.closest('button')) {
+                heading.click();
+                return {...state,opened:'album heading'};
+            }
+        }
+    }
     if (mode === 'focus' && input) {
         input.focus(); input.select();
         state.focused = document.activeElement === input;
@@ -146,7 +199,8 @@ function Get-Ui([string]$Mode = 'inspect') {
 }
 function Show-State($state) {
     Write-Host ('path={0}; searchField={1}; queryMatch={2}; focused={3}; exactResult={4}; ready={5}' -f $state.path,$state.searchField,$state.queryMatch,$state.focused,$state.exactResult,$state.ready)
-    Write-Host "albumFirst=$($state.albumFirst) matchingRows=$($state.matchingRows) playButtons=$($state.playButtons)"
+    Write-Host "albumFirst=$($state.albumFirst) matchingRows=$($state.matchingRows) playButtons=$($state.playButtons) gridRows=$($state.gridRows)"
+    foreach ($line in $state.structure) { Write-Host "Title DOM: $line" }
     foreach ($result in $state.topResults) { Write-Host "Top result: $result" }
 }
 function Send-Key([string]$Key,[int]$VK) {
@@ -187,13 +241,13 @@ try {
         }
         if (!$state.ready -and $state.albumFirst -and $state.queryMatch) {
             Show-State $state
-            Write-Host 'Album first. Retrying with title first.'
-            $state = Get-Ui 'focus'
-            if (!$state.focused) { throw 'Search input could not be focused.' }
-            $expected = @{ title = $Title; artist = $Artist; query = "$Title $Artist" } | ConvertTo-Json -Compress
-            $null = Invoke-Cdp 'Input.insertText' @{text="$Title $Artist"}
-            $deadline = (Get-Date).AddSeconds(3)
-            do { Start-Sleep -Milliseconds 400; $state = Get-Ui } until ($state.ready -or (Get-Date) -ge $deadline)
+            $state = Get-Ui 'browse'
+            if ($state.opened) {
+                Write-Host "Requested navigation: $($state.opened)"
+                $expected = @{ title = $Title; artist = $Artist; query = "$Artist $Title"; browse = $true } | ConvertTo-Json -Compress
+                $deadline = (Get-Date).AddSeconds(8)
+                do { Start-Sleep -Milliseconds 400; $state = Get-Ui } until ($state.ready -or (Get-Date) -ge $deadline)
+            }
         }
         if (!$state.ready -and $state.focused -and $state.queryMatch) {
             Write-Host 'Submitting query with Enter.'
@@ -202,6 +256,7 @@ try {
             do { Start-Sleep -Milliseconds 400; $state = Get-Ui } until ($state.ready -or (Get-Date) -ge $deadline)
         }
     }
+    if (!$state.ready) { $state = Get-Ui 'diagnose' }
     Write-Host '=== Search result ==='
     Show-State $state
     if (!($state.correctTrack -and $state.playing) -and !$state.ready) { throw 'No unique playable track found. No play command sent.' }
