@@ -208,3 +208,41 @@ test('SUPERPOWER: data-testid masthead only plays a verified single-track releas
   run();
   assert.deepEqual(clicks,['play']);
 });
+
+function playRows(artist,title,credits,album=false) {
+  const clicks = [];
+  const node = innerText => ({innerText,getClientRects:()=>[1],closest:()=>null});
+  const rows = credits.map((credit,index) => {
+    const controls = ['Play with lyrics',credit,'Add to Favorite tracks','View menu'].map(label =>
+      ({...node(''),getAttribute:k=>k==='aria-label'?label:null,click:()=>clicks.push([index,label])}));
+    const heading = {...node(title),tagName:'H2'};
+    return {...node(title),querySelectorAll:s=>s.startsWith('button')?controls:album?[]:
+      s.startsWith('h2')?[heading]:[heading,node(artist)]};
+  });
+  const catalog = {querySelectorAll:s=>s.includes('[role="row"]')?rows:[]};
+  const mast = {...node('1 track'),querySelectorAll:()=>[node(artist)]};
+  const heading = {...node(title),closest:s=>s.includes('masthead')?mast:catalog};
+  const query = artist+' '+title;
+  vm.runInNewContext(ui,{MODE_JSON:'play',EXPECTED_JSON:{artist,title,query,browse:album},
+    navigator:{},getComputedStyle:()=>({}),location:{origin:'https://www.deezer.com',pathname:'/us/'},
+    document:{querySelectorAll:s=>s.includes('search_field')?[{...node(''),value:album?'':query}]:
+      album && s.includes(',h1,h2,')?[heading]:catalog.querySelectorAll(s)}});
+  return clicks;
+}
+test('SUPERPOWER: play named row on album without a title cell',()=>{
+  const label = 'Play SUPERPOWER by VALORANT';
+  assert.deepEqual(playRows('VALORANT','SUPERPOWER',[label],true),[[0,label]]);
+});
+test('In-Grid: choose first exact named control; skip lyrics, short edit and remix',()=>{
+  const label = 'Play Tu Es Foutu (Radio Edit) by In-Grid';
+  const other = ['Play Tu Es Foutu (Short Radio Edit) by In-Grid',
+    'Play Tu Es Foutu 2012 (Stefy De Cicco Remix Radio Edit) by In-Grid',
+    'Play Tu Es Foutu (Radio Edit) by Other'];
+  const run = credits=>playRows('In-Grid','Tu Es Foutu (Radio Edit)',credits);
+  assert.deepEqual(run(other),[]);
+  assert.deepEqual(run([...other,label,label]),[[3,label]]);
+});
+test('Named play control accepts by within the title',()=>{
+  const label = 'Play Stand by Me by Artist';
+  assert.deepEqual(playRows('Artist','Stand by Me',[label]),[[0,label]]);
+});
