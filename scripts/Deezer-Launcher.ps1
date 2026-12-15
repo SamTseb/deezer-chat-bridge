@@ -1,7 +1,8 @@
 ﻿[CmdletBinding()]
 param(
     [ValidateNotNullOrEmpty()][string]$Title = 'Bring Me To Life',
-    [ValidateNotNullOrEmpty()][string]$Artist = 'Evanescence'
+    [ValidateNotNullOrEmpty()][string]$Artist = 'Evanescence',
+    [scriptblock]$IsCurrent = { $true }
 )
 # v0.4: UI search and exact top-result title/artist, not track-ID verification.
 # Loopback CDP only. No settings changes, cookies, or private API.
@@ -9,7 +10,7 @@ $ErrorActionPreference = 'Stop'
 $base = 'http://127.0.0.1:9222'
 $script:ws = $null
 $script:targetId = $null
-$script:requestId = 0
+$script:cdpId = 0
 $script:cts = New-Object System.Threading.CancellationTokenSource
 $script:cts.CancelAfter(65000)
 
@@ -32,9 +33,11 @@ function Connect-Page($page) {
     $null = $script:ws.ConnectAsync([Uri]$page.webSocketDebuggerUrl, $script:cts.Token).GetAwaiter().GetResult()
     $script:targetId = $page.id
 }
+$isActive = $IsCurrent
 function Invoke-Cdp([string]$Method, [hashtable]$Params) {
-    $script:requestId++
-    $id = $script:requestId
+    if (!(& $isActive)) { throw 'Superseded by a newer request.' }
+    $script:cdpId++
+    $id = $script:cdpId
     $json = @{ id = $id; method = $Method; params = $Params } | ConvertTo-Json -Compress -Depth 15
     $bytes = [Text.Encoding]::UTF8.GetBytes($json)
     $null = $script:ws.SendAsync([ArraySegment[byte]]::new($bytes), [System.Net.WebSockets.WebSocketMessageType]::Text, $true, $script:cts.Token).GetAwaiter().GetResult()
@@ -70,10 +73,16 @@ $ui = @'
     const text = el => norm(el?.innerText || el?.textContent);
     const exact = cards.filter(el => {
         const heading = el.querySelector('h2, h1, [role="heading"]');
-        return text(heading) === norm(e.title) && text(el) === norm(e.title + ' Track • ' + e.artist);
+        if (text(heading) !== norm(e.title)) return false;
+        const label = text(el);
+        if (!label.startsWith(norm(e.title))) return false;
+        const detail = label.slice(norm(e.title).length).trim();
+        const match = /^(?:track|трек|titel|песня|chanson|canción|dal)\s*[•·]\s*(.+)$/u.exec(detail);
+        return !!match && match[1] === norm(e.artist);
     });
     const card = exact.length === 1 ? exact[0] : null;
-    const buttons = card ? [...card.querySelectorAll('button[aria-label="Play"]')].filter(visible) : [];
+    const buttons = card ? [...card.querySelectorAll('button[aria-label]')].filter(b =>
+        visible(b) && /^(play|слушать|воспроизвести|abspielen|wiedergabe|lecture|reproducir|lejátszás)$/u.test(norm(b.getAttribute('aria-label')))) : [];
     const button = buttons.length === 1 ? buttons[0] : null;
     const media = navigator.mediaSession?.metadata;
     const playing = [...document.querySelectorAll('[data-testid="play_button_pause"]')].some(visible);
@@ -133,14 +142,14 @@ try {
     if (!($state.correctTrack -and $state.playing) -and !$state.ready) {
         $state = Get-Ui 'focus'
         if (!$state.focused) { throw 'Search input could not be focused.' }
-        Send-Key 'Backspace' 8
+        # Replace the selection atomically to avoid losing focus on clear.
         $null = Invoke-Cdp 'Input.insertText' @{text="$Artist $Title"}
         Start-Sleep -Milliseconds 400
         $state = Get-Ui
         Write-Host '=== After text input ==='
         Show-State $state
         if (!$state.queryMatch) { throw 'Search field did not accept the requested query. No play command sent.' }
-        $deadline = (Get-Date).AddSeconds(8)
+        $deadline = (Get-Date).AddSeconds(2)
         while (!$state.ready -and (Get-Date) -lt $deadline) {
             Start-Sleep -Milliseconds 400
             $state = Get-Ui
