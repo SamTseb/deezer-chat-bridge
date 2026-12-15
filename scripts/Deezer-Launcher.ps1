@@ -74,13 +74,15 @@ $ui = @'
     // Allow attribution suffixes, never arbitrary versions or title prefixes.
     const titleMatches = value => {
         const actual = norm(value), wanted = norm(e.title);
-        return actual === wanted || (actual.startsWith(wanted) &&
+        const radio = s => s.replace(/\s*(?:\(\s*radio edit\s*\)|\[\s*radio edit\s*\]|[-–—:]\s*radio edit|\s+radio edit)$/, ' (radio edit)');
+        return radio(actual) === radio(wanted) || (actual.startsWith(wanted) &&
             /^\s*[(\[](?:from |feat\.? |featuring )[^\])]+[)\]]$/u.test(actual.slice(wanted.length)));
     };
     const artistMatches = value => {
         const actual = norm(value), wanted = norm(e.artist);
         const primary = actual.split(/,\s*| feat\.? | featuring /u)[0];
         return actual === wanted || primary === wanted ||
+            (wanted === 'in-grid' && /^(?:in grid|ingrid|in‑grid|in–grid)$/.test(primary)) ||
             (wanted === 'psy' && primary === '싸이 (psy)') ||
             (wanted === 'valorant' && (primary === 'valorant music' || primary.startsWith('valorant music & ')) && norm(e.title) === 'superpower');
     };
@@ -100,7 +102,9 @@ $ui = @'
         return titleMatches(heading) && /^album\s*[•·]/u.test(text(el).slice(heading.length).trim());
     });
     const path = location.pathname || '';
-    const onAlbum = /\/album\/\d+\/?$/.test(path) && e.browse;
+    const catalog = e.browse && [...document.querySelectorAll('.catalog-content .masthead h2,.catalog-content .masthead h1')]
+        .find(el => visible(el) && titleMatches(text(el)))?.closest('.catalog-content');
+    const onAlbum = !!catalog || (/\/album\/\d+\/?$/.test(path) && e.browse);
     const onSearch = /\/search\//.test(path) && e.browse;
     if (!exact.length && (albumFirst || onAlbum || onSearch)) {
         const selector = '[data-testid="track_item"],[data-testid="track_row"],[role="row"],[role="option"],li,tr,.datagrid-row,[data-testid="tracklist_row"],[data-testid="track"]';
@@ -115,12 +119,29 @@ $ui = @'
         }
     }
     const grid = '.datagrid-row,[role="row"],tr,[data-testid="track_item"],[data-testid="track_row"],[data-testid="tracklist_row"]';
-    const gridRows = onAlbum || onSearch ? [...document.querySelectorAll(grid)].filter(visible) : [];
+    const gridRows = onAlbum || onSearch ? [...(catalog || document).querySelectorAll(grid)].filter(visible) : [];
+    // Desktop can keep /us/ and render a div-based list without row roles.
+    if (catalog) {
+        for (const el of catalog.querySelectorAll('p,span,a,div,h3,h4,strong,button')) {
+            if (el.childElementCount || !visible(el) || !titleMatches(text(el)) || el.closest('.masthead')) continue;
+            for (let row=el.parentElement; row && row!==catalog; row=row.parentElement) {
+                if (row.querySelector('.masthead')) break;
+                const times = text(row).match(/\b\d{1,2}:\d\d\b/g) || [];
+                if (times.length > 1) break;
+                if (times.length && row.querySelector('button,[role="button"]')) {
+                    if (!gridRows.some(r => r===row || r.contains(row) || row.contains(r))) gridRows.push(row);
+                    break;
+                }
+            }
+        }
+    }
     for (const row of gridRows) {
-        const cells = [...row.querySelectorAll('span,a,[role="gridcell"],td,div')].filter(visible);
+        const cells = [...row.querySelectorAll('span,a,[role="gridcell"],td,div,p,h3,h4,strong,button')].filter(visible);
         const title = cells.find(el => titleMatches(text(el)) && !el.closest('a[href*="/album/"],a[href*="/artist/"],.cell-album'));
         const artist = cells.find(el => artistMatches(text(el)) && !el.closest('a[href*="/album/"]'));
-        if (title && artist && /\b\d{1,2}:\d\d\b/.test(text(row))) rows.add(row);
+        const solo = catalog && /\b1 track\b/.test(text(catalog.querySelector('.masthead'))) &&
+            [...catalog.querySelectorAll('.masthead a[href*="/artist/"]')].some(a => artistMatches(text(a)));
+        if (title && (artist || solo) && /\b\d{1,2}:\d\d\b/.test(text(row))) rows.add(row);
     }
     const card = exact.length === 1 ? exact[0] : !exact.length && rows.size === 1 ? [...rows][0] : null;
     const buttons = card ? [...card.querySelectorAll('button[aria-label]')].filter(b =>
@@ -143,11 +164,14 @@ $ui = @'
         topResults:cards.map(el=>String(el.innerText || el.textContent).trim().slice(0,200)),
         exactResult:!!card, ready, track:media?.title ?? null, artist:media?.artist ?? null, correctTrack, playing,
         clicked:false};
+    state.catalog = !!catalog;
     state.gridRows = gridRows.length;
     if (mode === 'diagnose') {
         // Structure only: never log HTML, URLs, input values or account details.
-        const nodes = [...document.querySelectorAll('span,a,div,h1,h2,button')].filter(el =>
+        const nodes = [...document.querySelectorAll('span,a,div,h1,h2,h3,h4,p,strong,button')].filter(el =>
             visible(el) && !el.childElementCount && titleMatches(text(el))).slice(0,6);
+        state.rowInfo = gridRows.slice(0,4).map(row => [...row.querySelectorAll('button,[role="button"]')]
+            .map(b => [b.getAttribute('data-testid'),b.getAttribute('aria-label'),b.getAttribute('title')].join('|').slice(0,75)).join(',').slice(0,200));
         state.structure = nodes.map(el => {
             const trail = [];
             for (let i=0; el && i<6; i++,el=el.parentElement) {
@@ -199,7 +223,8 @@ function Get-Ui([string]$Mode = 'inspect') {
 }
 function Show-State($state) {
     Write-Host ('path={0}; searchField={1}; queryMatch={2}; focused={3}; exactResult={4}; ready={5}' -f $state.path,$state.searchField,$state.queryMatch,$state.focused,$state.exactResult,$state.ready)
-    Write-Host "albumFirst=$($state.albumFirst) matchingRows=$($state.matchingRows) playButtons=$($state.playButtons) gridRows=$($state.gridRows)"
+    Write-Host "albumFirst=$($state.albumFirst) matchingRows=$($state.matchingRows) playButtons=$($state.playButtons) gridRows=$($state.gridRows) catalog=$($state.catalog)"
+    foreach ($info in $state.rowInfo) { Write-Host "Row controls: $info" }
     foreach ($line in $state.structure) { Write-Host "Title DOM: $line" }
     foreach ($result in $state.topResults) { Write-Host "Top result: $result" }
 }
@@ -238,6 +263,85 @@ try {
         while (!$state.ready -and (Get-Date) -lt $deadline) {
             Start-Sleep -Milliseconds 400
             $state = Get-Ui
+        }
+        $searchText = "$Artist $Title"
+        if (!$state.ready -and $state.queryMatch -and $Title -match '\(Radio Edit\) -and $state.queryMatch) {
+            Show-State $state
+            $state = Get-Ui 'browse'
+            if ($state.opened) {
+                Write-Host "Requested navigation: $($state.opened)"
+                $expected = @{ title = $Title; artist = $Artist; query = $searchText; browse = $true } | ConvertTo-Json -Compress
+                $deadline = (Get-Date).AddSeconds(8)
+                do { Start-Sleep -Milliseconds 400; $state = Get-Ui } until ($state.ready -or (Get-Date) -ge $deadline)
+            }
+        }
+        if (!$state.ready -and $state.focused -and $state.queryMatch) {
+            Write-Host 'Submitting query with Enter.'
+            Send-Key 'Enter' 13
+            $deadline = (Get-Date).AddSeconds(12)
+            do { Start-Sleep -Milliseconds 400; $state = Get-Ui } until ($state.ready -or (Get-Date) -ge $deadline)
+        }
+    }
+    if (!$state.ready) { $state = Get-Ui 'diagnose' }
+    Write-Host '=== Search result ==='
+    Show-State $state
+    if (!($state.correctTrack -and $state.playing) -and !$state.ready) { throw 'No unique playable track found. No play command sent.' }
+    $action = Get-Ui 'play'
+    $deadline = (Get-Date).AddSeconds(12)
+    do {
+        Start-Sleep -Milliseconds 400
+        $state = Get-Ui
+    } until (($state.correctTrack -and $state.playing) -or (Get-Date) -ge $deadline)
+    Write-Host '=== Playback result ==='
+    [pscustomobject]@{clicked=$action.clicked;alreadyPlaying=[bool]$action.alreadyPlaying;track=$state.track;artist=$state.artist;correctTrack=$state.correctTrack;playing=$state.playing;trackIdVerified=$false} | Format-List
+    if (!$state.correctTrack -or !$state.playing) { throw 'Playback could not be verified.' }
+} finally {
+    if ($script:ws) { $script:ws.Dispose() }
+    $script:cts.Dispose()
+}
+) {
+            Show-State $state
+            $state = Get-Ui 'focus'
+            if (!$state.focused) { throw 'Search input could not be focused.' }
+            $searchText = "$Artist $Title" -replace '\(Radio Edit\) -and $state.queryMatch) {
+            Show-State $state
+            $state = Get-Ui 'browse'
+            if ($state.opened) {
+                Write-Host "Requested navigation: $($state.opened)"
+                $expected = @{ title = $Title; artist = $Artist; query = "$Artist $Title"; browse = $true } | ConvertTo-Json -Compress
+                $deadline = (Get-Date).AddSeconds(8)
+                do { Start-Sleep -Milliseconds 400; $state = Get-Ui } until ($state.ready -or (Get-Date) -ge $deadline)
+            }
+        }
+        if (!$state.ready -and $state.focused -and $state.queryMatch) {
+            Write-Host 'Submitting query with Enter.'
+            Send-Key 'Enter' 13
+            $deadline = (Get-Date).AddSeconds(12)
+            do { Start-Sleep -Milliseconds 400; $state = Get-Ui } until ($state.ready -or (Get-Date) -ge $deadline)
+        }
+    }
+    if (!$state.ready) { $state = Get-Ui 'diagnose' }
+    Write-Host '=== Search result ==='
+    Show-State $state
+    if (!($state.correctTrack -and $state.playing) -and !$state.ready) { throw 'No unique playable track found. No play command sent.' }
+    $action = Get-Ui 'play'
+    $deadline = (Get-Date).AddSeconds(12)
+    do {
+        Start-Sleep -Milliseconds 400
+        $state = Get-Ui
+    } until (($state.correctTrack -and $state.playing) -or (Get-Date) -ge $deadline)
+    Write-Host '=== Playback result ==='
+    [pscustomobject]@{clicked=$action.clicked;alreadyPlaying=[bool]$action.alreadyPlaying;track=$state.track;artist=$state.artist;correctTrack=$state.correctTrack;playing=$state.playing;trackIdVerified=$false} | Format-List
+    if (!$state.correctTrack -or !$state.playing) { throw 'Playback could not be verified.' }
+} finally {
+    if ($script:ws) { $script:ws.Dispose() }
+    $script:cts.Dispose()
+}
+,'Radio Edit'
+            $expected = @{ title = $Title; artist = $Artist; query = $searchText } | ConvertTo-Json -Compress
+            $null = Invoke-Cdp 'Input.insertText' @{text=$searchText}
+            $deadline = (Get-Date).AddSeconds(3)
+            do { Start-Sleep -Milliseconds 400; $state = Get-Ui } until ($state.ready -or (Get-Date) -ge $deadline)
         }
         if (!$state.ready -and $state.albumFirst -and $state.queryMatch) {
             Show-State $state
