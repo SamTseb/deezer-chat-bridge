@@ -92,7 +92,25 @@ $ui = @'
         const match = /^(?:track|трек|titel|песня|chanson|canción|dal)\s*[•·]\s*(.+)$/u.exec(detail);
         return !!match && artistMatches(match[1]);
     });
-    const card = exact.length === 1 ? exact[0] : null;
+    // Never use an album's Play button. Look for an individual track instead.
+    const rows = new Set();
+    const albumFirst = cards.some(el => {
+        const heading = text(el.querySelector('h2, h1, [role="heading"]'));
+        return titleMatches(heading) && /^album\s*[•·]/u.test(text(el).slice(heading.length).trim());
+    });
+    if (!exact.length && albumFirst) {
+        const selector = '[data-testid="track_item"],[data-testid="track_row"],[role="row"],[role="option"],li,tr,.datagrid-row';
+        for (const el of document.querySelectorAll('a[href*="/track/"],[data-testid="track_title"],[data-testid="track_name"]')) {
+            if (!visible(el) || !titleMatches(text(el))) continue;
+            const row = el.closest(selector);
+            if (!row || cards.some(c => c.contains(row) || row.contains(c))) continue;
+            if ([...row.querySelectorAll('a[href*="/track/"],[data-testid="track_title"],[data-testid="track_name"]')]
+                .some(other => visible(other) && text(other) && !titleMatches(text(other)))) continue;
+            const artists = [...row.querySelectorAll('a[href*="/artist/"],[data-testid="artist_name"]')].filter(visible);
+            if (artists.length && artistMatches(text(artists[0]))) rows.add(row);
+        }
+    }
+    const card = exact.length === 1 ? exact[0] : rows.size === 1 ? [...rows][0] : null;
     const buttons = card ? [...card.querySelectorAll('button[aria-label]')].filter(b =>
         visible(b) && /^(play|слушать|воспроизвести|abspielen|wiedergabe|lecture|reproducir|lejátszás)$/u.test(norm(b.getAttribute('aria-label')))) : [];
     const button = buttons.length === 1 ? buttons[0] : null;
@@ -102,7 +120,7 @@ $ui = @'
     const queryMatch = !!input && norm(input.value) === norm(e.query);
     const ready = !!card && !!button && !button.disabled && button.getAttribute('aria-disabled') !== 'true' && queryMatch;
     const state = {path:location.pathname, pageTitle:document.title, searchField:!!input,
-        queryMatch, focused:document.activeElement === input && !!input,
+        albumFirst, matchingRows:rows.size, playButtons:buttons.length, queryMatch, focused:document.activeElement === input && !!input,
         topResults:cards.map(el=>String(el.innerText || el.textContent).trim().slice(0,200)),
         exactResult:!!card, ready, track:media?.title ?? null, artist:media?.artist ?? null, correctTrack, playing,
         clicked:false};
@@ -128,6 +146,7 @@ function Get-Ui([string]$Mode = 'inspect') {
 }
 function Show-State($state) {
     Write-Host ('path={0}; searchField={1}; queryMatch={2}; focused={3}; exactResult={4}; ready={5}' -f $state.path,$state.searchField,$state.queryMatch,$state.focused,$state.exactResult,$state.ready)
+    Write-Host "albumFirst=$($state.albumFirst) matchingRows=$($state.matchingRows) playButtons=$($state.playButtons)"
     foreach ($result in $state.topResults) { Write-Host "Top result: $result" }
 }
 function Send-Key([string]$Key,[int]$VK) {
@@ -166,6 +185,16 @@ try {
             Start-Sleep -Milliseconds 400
             $state = Get-Ui
         }
+        if (!$state.ready -and $state.albumFirst -and $state.queryMatch) {
+            Show-State $state
+            Write-Host 'Album first. Retrying with title first.'
+            $state = Get-Ui 'focus'
+            if (!$state.focused) { throw 'Search input could not be focused.' }
+            $expected = @{ title = $Title; artist = $Artist; query = "$Title $Artist" } | ConvertTo-Json -Compress
+            $null = Invoke-Cdp 'Input.insertText' @{text="$Title $Artist"}
+            $deadline = (Get-Date).AddSeconds(3)
+            do { Start-Sleep -Milliseconds 400; $state = Get-Ui } until ($state.ready -or (Get-Date) -ge $deadline)
+        }
         if (!$state.ready -and $state.focused -and $state.queryMatch) {
             Write-Host 'Submitting query with Enter.'
             Send-Key 'Enter' 13
@@ -175,7 +204,7 @@ try {
     }
     Write-Host '=== Search result ==='
     Show-State $state
-    if (!($state.correctTrack -and $state.playing) -and !$state.ready) { throw 'Exact top search result not ready. No play command sent.' }
+    if (!($state.correctTrack -and $state.playing) -and !$state.ready) { throw 'No unique playable track found. No play command sent.' }
     $action = Get-Ui 'play'
     $deadline = (Get-Date).AddSeconds(12)
     do {
