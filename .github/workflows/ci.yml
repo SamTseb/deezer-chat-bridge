@@ -1,0 +1,48 @@
+name: CI
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  checks:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: JavaScript syntax and tests
+        run: |
+          node --check extension/bridge.js
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node --test tests/bridge.test.js
+      - name: Windows PowerShell 5.1 syntax
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Get-ChildItem scripts -Filter *.ps1 | ForEach-Object {
+            $tokens = $null
+            $errors = $null
+            $null = [System.Management.Automation.Language.Parser]::ParseFile($_.FullName,[ref]$tokens,[ref]$errors)
+            if ($errors.Count) { throw ($errors | Out-String) }
+            Write-Host "Parsed $($_.Name)"
+          }
+          $source = Get-Content scripts/Deezer-Launcher.ps1 -Raw
+          $match = [regex]::Match($source, "(?s)\x24ui = @'\r?\n(.*?)\r?\n'@")
+          if (!$match.Success) { throw 'Embedded JavaScript not found' }
+          $js = $match.Groups[1].Value.Replace('EXPECTED_JSON','{"title":"Test","artist":"Test","query":"Test Test"}').Replace('MODE_JSON','"inspect"')
+          $tmp = Join-Path $env:RUNNER_TEMP 'deezer-ui.js'
+          Set-Content -LiteralPath $tmp -Value $js -Encoding UTF8
+          node --check $tmp
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory dist | Out-Null
+          Compress-Archive -Path extension -DestinationPath dist/extension.zip
+          Compress-Archive -Path scripts,extension,README.md,LICENSE,SECURITY.md,CHANGELOG.md,docs -DestinationPath dist/deezer-chat-bridge.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: deezer-chat-bridge
+          path: dist/*.zip
