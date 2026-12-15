@@ -1,0 +1,7 @@
+dist/
+node_modules/
+*.log
+last-result.txt
+tracks.json
+.env
+*.zip

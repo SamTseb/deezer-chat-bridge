@@ -1,0 +1,29 @@
+{
+  "manifest_version": 3,
+  "name": "Deezer ChatGPT Bridge",
+  "version": "0.1.0",
+  "description": "Opens explicitly marked Deezer track links in the local Deezer launcher.",
+  "content_scripts": [
+    {
+      "matches": [
+        "https://chatgpt.com/*",
+        "https://chat.openai.com/*"
+      ],
+      "js": [
+        "bridge.js"
+      ],
+      "run_at": "document_start",
+      "all_frames": true
+    },
+    {
+      "matches": [
+        "https://www.deezer.com/*",
+        "https://deezer.com/*"
+      ],
+      "js": [
+        "bridge.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ]
+}
