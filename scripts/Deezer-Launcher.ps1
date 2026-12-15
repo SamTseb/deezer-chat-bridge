@@ -71,14 +71,26 @@ $ui = @'
     const input = [...document.querySelectorAll('input[data-testid="search_field"]')].find(visible);
     const cards = [...document.querySelectorAll('[data-testid="top_result_clickable_area"]')].filter(visible);
     const text = el => norm(el?.innerText || el?.textContent);
+    // Allow attribution suffixes, never arbitrary versions or title prefixes.
+    const titleMatches = value => {
+        const actual = norm(value), wanted = norm(e.title);
+        return actual === wanted || (actual.startsWith(wanted) &&
+            /^\s*[(\[](?:from |feat\.? |featuring )[^\])]+[)\]]$/u.test(actual.slice(wanted.length)));
+    };
+    const artistMatches = value => {
+        const actual = norm(value), wanted = norm(e.artist);
+        const primary = actual.split(/,\s*| feat\.? | featuring /u)[0];
+        return actual === wanted || primary === wanted ||
+            (wanted === 'valorant' && (primary === 'valorant music' || primary.startsWith('valorant music & ')) && norm(e.title) === 'superpower');
+    };
     const exact = cards.filter(el => {
         const heading = el.querySelector('h2, h1, [role="heading"]');
-        if (text(heading) !== norm(e.title)) return false;
+        if (!titleMatches(text(heading))) return false;
         const label = text(el);
-        if (!label.startsWith(norm(e.title))) return false;
-        const detail = label.slice(norm(e.title).length).trim();
+        if (!label.startsWith(text(heading))) return false;
+        const detail = label.slice(text(heading).length).trim();
         const match = /^(?:track|трек|titel|песня|chanson|canción|dal)\s*[•·]\s*(.+)$/u.exec(detail);
-        return !!match && match[1] === norm(e.artist);
+        return !!match && artistMatches(match[1]);
     });
     const card = exact.length === 1 ? exact[0] : null;
     const buttons = card ? [...card.querySelectorAll('button[aria-label]')].filter(b =>
@@ -86,7 +98,7 @@ $ui = @'
     const button = buttons.length === 1 ? buttons[0] : null;
     const media = navigator.mediaSession?.metadata;
     const playing = [...document.querySelectorAll('[data-testid="play_button_pause"]')].some(visible);
-    const correctTrack = norm(media?.title) === norm(e.title) && norm(media?.artist) === norm(e.artist);
+    const correctTrack = titleMatches(media?.title) && artistMatches(media?.artist);
     const queryMatch = !!input && norm(input.value) === norm(e.query);
     const ready = !!card && !!button && !button.disabled && button.getAttribute('aria-disabled') !== 'true' && queryMatch;
     const state = {path:location.pathname, pageTitle:document.title, searchField:!!input,
