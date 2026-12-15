@@ -46,24 +46,24 @@ for (const [label, url, overrides] of [
 
 const launcher = fs.readFileSync(path.join(__dirname, '../scripts/Deezer-Launcher.ps1'), 'utf8');
 const ui = launcher.match(/\$ui = @'\r?\n([\s\S]*?)\r?\n'@/)[1];
-function simulate(detail, label, query = 'Artist Song') {
+function simulate(detail, label, query = 'Artist Song', expected, heading = 'Song', media) {
   let clicks = 0;
   const visible = {getClientRects: () => [1]};
   const input = {...visible, value: query};
   const button = {...visible, click: () => clicks++,
     getAttribute: name => name === 'aria-label' ? label : null};
-  const card = {...visible, innerText: 'Song\n' + detail,
-    querySelector: () => ({innerText: 'Song'}),
+  const card = {...visible, innerText: heading + '\n' + detail,
+    querySelector: () => ({innerText: heading}),
     querySelectorAll: selector => selector.includes('"Play"') && label !== 'Play' ? [] : [button]};
-  vm.runInNewContext(ui, {
-    EXPECTED_JSON: {artist: 'Artist', title: 'Song', query: 'Artist Song'},
-    MODE_JSON: 'play', navigator: {}, location: {origin:'https://www.deezer.com'},
+  const state = vm.runInNewContext(ui, {
+    EXPECTED_JSON: expected || {artist: 'Artist', title: 'Song', query: 'Artist Song'},
+    MODE_JSON: 'play', navigator: {mediaSession:{metadata:media}}, location: {origin:'https://www.deezer.com'},
     getComputedStyle: () => ({}), document: {
       querySelectorAll: s => s.includes('search_field') ? [input] :
         s.includes('top_result') ? [card] : []
     }
   });
-  return clicks;
+  return media ? state.correctTrack : clicks;
 }
 test('exact localized track cards play once', () => {
   assert.equal(simulate('Track • Artist', 'Play'), 1);
@@ -76,3 +76,20 @@ test('reject unrelated cards, controls and stale queries', () => {
   assert.equal(simulate('Track • Artist', 'Pause'), 0);
   assert.equal(simulate('Track • Artist', 'Play', 'Other'), 0);
 });
+
+for (const [code, artist, title] of [
+  ['eyJhcnRpc3QiOiJWQUxPUkFOVCIsInRpdGxlIjoiU1VQRVJQT1dFUiJ9','VALORANT Music, KISS OF LIFE & Mark Tuan','SUPERPOWER'],
+  ['eyJhcnRpc3QiOiJBdXJlbGlvIFZvbHRhaXJlIiwidGl0bGUiOiJCcmFpbnMhIn0','Aurelio Voltaire',"BRAINS! (from the Cartoon Network's GRIM and EVIL)"]
+]) {
+  test('marked search link and credit variations: ' + title, () => {
+    const click = runClick('https://www.deezer.com/track/0?utm_source=chatgpt.com#deezer-chat-play=' + code);
+    assert.equal(click.launched, 'deezer-chat-play://play/' + code);
+    const e = JSON.parse(Buffer.from(code, 'base64url'));
+    e.query = e.artist + ' ' + e.title;
+    const args = ['Track • ' + artist, 'Play', e.query, e, title];
+    assert.equal(simulate(...args), 1);
+    assert.equal(simulate(...args, {artist,title}), true);
+    assert.equal(simulate(...args, {artist,title:title+' (Remix)'}), false);
+    assert.equal(simulate(...args, {artist:'Other',title}), false);
+  });
+}
