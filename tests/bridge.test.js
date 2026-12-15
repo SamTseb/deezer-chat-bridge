@@ -119,3 +119,30 @@ test('SUPERPOWER: skip album and play only a unique matching track row', () => {
   run(track('Other'),track(e.artist));
   assert.deepEqual(clicked, ['VALORANT']);
 });
+
+test('DADDY: match Korean PSY credit in search and media session', () => {
+  const e = {artist:'PSY',title:'DADDY',query:'PSY DADDY'};
+  const args = ['Track • 싸이 (PSY), CL','Play',e.query,e,e.title];
+  assert.equal(simulate(...args),1);
+  assert.equal(simulate(...args,{title:e.title,artist:'싸이 (PSY)'}),true);
+  assert.equal(simulate('Track • Other (PSY)','Play',e.query,e,e.title),0);
+});
+test('SUPERPOWER: open album heading, then find track after search field clears', () => {
+  const e = {artist:'VALORANT',title:'SUPERPOWER',query:'VALORANT SUPERPOWER'};
+  const clicks = [];
+  const node = innerText => ({innerText,getClientRects:()=>[1],closest:()=>null});
+  const heading = {...node(e.title),click:()=>clicks.push('heading')};
+  const album = {...node('SUPERPOWER\n\nAlbum • VALORANT, KISS OF LIFE, Mark Tuan'),querySelector:()=>heading};
+  const play = {...node(''),getAttribute:k=>k==='aria-label'?'Play':null,click:()=>clicks.push('track')};
+  const row = {...node('1 SUPERPOWER VALORANT 2:30'),querySelectorAll:s =>
+    s.startsWith('span') ? [node('SUPERPOWER'),node('VALORANT')] : [play]};
+  const run = (mode,browse) => vm.runInNewContext(ui,{
+    MODE_JSON:mode, EXPECTED_JSON:{...e,browse}, navigator:{},getComputedStyle:()=>({}),
+    location:{origin:'https://www.deezer.com',pathname:browse?'/us/album/123':'/us/'},
+    document:{querySelectorAll:s=>s.includes('search_field')?[{...node(''),value:browse?'':e.query}]:
+      !browse && s.includes('top_result')?[album]:browse && s.startsWith('.datagrid-row')?[row]:[]}
+  });
+  run('browse',false);
+  run('play',true);
+  assert.deepEqual(clicks,['heading','track']);
+});
