@@ -265,79 +265,11 @@ try {
             $state = Get-Ui
         }
         $searchText = "$Artist $Title"
-        if (!$state.ready -and $state.queryMatch -and $Title -match '\(Radio Edit\) -and $state.queryMatch) {
-            Show-State $state
-            $state = Get-Ui 'browse'
-            if ($state.opened) {
-                Write-Host "Requested navigation: $($state.opened)"
-                $expected = @{ title = $Title; artist = $Artist; query = $searchText; browse = $true } | ConvertTo-Json -Compress
-                $deadline = (Get-Date).AddSeconds(8)
-                do { Start-Sleep -Milliseconds 400; $state = Get-Ui } until ($state.ready -or (Get-Date) -ge $deadline)
-            }
-        }
-        if (!$state.ready -and $state.focused -and $state.queryMatch) {
-            Write-Host 'Submitting query with Enter.'
-            Send-Key 'Enter' 13
-            $deadline = (Get-Date).AddSeconds(12)
-            do { Start-Sleep -Milliseconds 400; $state = Get-Ui } until ($state.ready -or (Get-Date) -ge $deadline)
-        }
-    }
-    if (!$state.ready) { $state = Get-Ui 'diagnose' }
-    Write-Host '=== Search result ==='
-    Show-State $state
-    if (!($state.correctTrack -and $state.playing) -and !$state.ready) { throw 'No unique playable track found. No play command sent.' }
-    $action = Get-Ui 'play'
-    $deadline = (Get-Date).AddSeconds(12)
-    do {
-        Start-Sleep -Milliseconds 400
-        $state = Get-Ui
-    } until (($state.correctTrack -and $state.playing) -or (Get-Date) -ge $deadline)
-    Write-Host '=== Playback result ==='
-    [pscustomobject]@{clicked=$action.clicked;alreadyPlaying=[bool]$action.alreadyPlaying;track=$state.track;artist=$state.artist;correctTrack=$state.correctTrack;playing=$state.playing;trackIdVerified=$false} | Format-List
-    if (!$state.correctTrack -or !$state.playing) { throw 'Playback could not be verified.' }
-} finally {
-    if ($script:ws) { $script:ws.Dispose() }
-    $script:cts.Dispose()
-}
-) {
+        if (!$state.ready -and $state.queryMatch -and $Title -match '\(Radio Edit\)$') {
             Show-State $state
             $state = Get-Ui 'focus'
             if (!$state.focused) { throw 'Search input could not be focused.' }
-            $searchText = "$Artist $Title" -replace '\(Radio Edit\) -and $state.queryMatch) {
-            Show-State $state
-            $state = Get-Ui 'browse'
-            if ($state.opened) {
-                Write-Host "Requested navigation: $($state.opened)"
-                $expected = @{ title = $Title; artist = $Artist; query = "$Artist $Title"; browse = $true } | ConvertTo-Json -Compress
-                $deadline = (Get-Date).AddSeconds(8)
-                do { Start-Sleep -Milliseconds 400; $state = Get-Ui } until ($state.ready -or (Get-Date) -ge $deadline)
-            }
-        }
-        if (!$state.ready -and $state.focused -and $state.queryMatch) {
-            Write-Host 'Submitting query with Enter.'
-            Send-Key 'Enter' 13
-            $deadline = (Get-Date).AddSeconds(12)
-            do { Start-Sleep -Milliseconds 400; $state = Get-Ui } until ($state.ready -or (Get-Date) -ge $deadline)
-        }
-    }
-    if (!$state.ready) { $state = Get-Ui 'diagnose' }
-    Write-Host '=== Search result ==='
-    Show-State $state
-    if (!($state.correctTrack -and $state.playing) -and !$state.ready) { throw 'No unique playable track found. No play command sent.' }
-    $action = Get-Ui 'play'
-    $deadline = (Get-Date).AddSeconds(12)
-    do {
-        Start-Sleep -Milliseconds 400
-        $state = Get-Ui
-    } until (($state.correctTrack -and $state.playing) -or (Get-Date) -ge $deadline)
-    Write-Host '=== Playback result ==='
-    [pscustomobject]@{clicked=$action.clicked;alreadyPlaying=[bool]$action.alreadyPlaying;track=$state.track;artist=$state.artist;correctTrack=$state.correctTrack;playing=$state.playing;trackIdVerified=$false} | Format-List
-    if (!$state.correctTrack -or !$state.playing) { throw 'Playback could not be verified.' }
-} finally {
-    if ($script:ws) { $script:ws.Dispose() }
-    $script:cts.Dispose()
-}
-,'Radio Edit'
+            $searchText = "$Artist $Title" -replace '\(Radio Edit\)$','Radio Edit'
             $expected = @{ title = $Title; artist = $Artist; query = $searchText } | ConvertTo-Json -Compress
             $null = Invoke-Cdp 'Input.insertText' @{text=$searchText}
             $deadline = (Get-Date).AddSeconds(3)
@@ -348,7 +280,7 @@ try {
             $state = Get-Ui 'browse'
             if ($state.opened) {
                 Write-Host "Requested navigation: $($state.opened)"
-                $expected = @{ title = $Title; artist = $Artist; query = "$Artist $Title"; browse = $true } | ConvertTo-Json -Compress
+                $expected = @{ title = $Title; artist = $Artist; query = $searchText; browse = $true } | ConvertTo-Json -Compress
                 $deadline = (Get-Date).AddSeconds(8)
                 do { Start-Sleep -Milliseconds 400; $state = Get-Ui } until ($state.ready -or (Get-Date) -ge $deadline)
             }
