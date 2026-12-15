@@ -65,7 +65,13 @@ function Invoke-Js([string]$Expression, [switch]$Gesture) {
 $expected = @{ title = $Title; artist = $Artist; query = "$Artist $Title" } | ConvertTo-Json -Compress
 $ui = @'
 ((e, mode) => {
-    const norm = s => String(s ?? '').normalize('NFKC').trim().replace(/\s+/g,' ').toLowerCase();
+    const plain = s => String(s ?? '').normalize('NFKC').trim().replace(/\s+/g,' ').toLowerCase();
+    // Fold accents only on Latin letters. Preserve marks in other scripts.
+    const fold = s => s.normalize('NFD')
+        .replace(/(\p{Script=Latin})\p{M}+/gu,'$1').normalize('NFC')
+        .replace(/[’‘ʼ]/gu,"'")
+        .replace(/([aeiou])'(?=\s|$)/giu,'$1');
+    const norm = s => fold(plain(s));
     const visible = el => !!el && el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden';
     if (!['https://www.deezer.com','https://deezer.com'].includes(location.origin)) return {error:'Unexpected origin'};
     const input = [...document.querySelectorAll('input[data-testid="search_field"]')].find(visible);
@@ -102,7 +108,7 @@ $ui = @'
         return titleMatches(heading) && /^album\s*[•·]/u.test(text(el).slice(heading.length).trim());
     });
     const path = location.pathname || '';
-    const queryMatch = !!input && norm(input.value) === norm(e.query);
+    const queryMatch = !!input && plain(input.value) === plain(e.query);
     const mastSelector = '.masthead,[data-testid="masthead"],[role="masthead"]';
     const catalogSelector = '.catalog-content,[data-testid="catalog-content"],[role="catalog-content"],.naboo-catalog';
     const heading = e.browse && [...document.querySelectorAll('.catalog-content .masthead h2,h1,h2,[role="heading"]')]
@@ -186,7 +192,7 @@ $ui = @'
     const card = exact.length === 1 ? exact[0] : !exact.length && (rows.size === 1 || equivalent) ? [...rows][0] : singleHeader;
     const namedButton = namedButtons.get(card);
     const buttons = namedButton ? (visible(namedButton) ? [namedButton] : []) : card ? [...card.querySelectorAll('button[aria-label]')].filter(b =>
-        visible(b) && /^(play|слушать|воспроизвести|abspielen|wiedergabe|lecture|reproducir|lejátszás)$/u.test(norm(b.getAttribute('aria-label')))) : [];
+        visible(b) && /^(play|слушать|воспроизвести|abspielen|wiedergabe|lecture|reproducir|lejátszás)$/u.test(plain(b.getAttribute('aria-label')))) : [];
     if (!namedButton && !buttons.length && rows.has(card)) {
         for (const b of card.querySelectorAll('button,[role="button"]')) {
             const label = norm(b.getAttribute('aria-label') || b.getAttribute('title'));
@@ -204,6 +210,7 @@ $ui = @'
         topResults:cards.map(el=>String(el.innerText || el.textContent).trim().slice(0,200)),
         exactResult:!!card, ready, track:media?.title ?? null, artist:media?.artist ?? null, correctTrack, playing,
         clicked:false};
+    state.retryQuery = fold(e.query);
     state.namedRows = namedButtons.size;
     state.catalog = !!catalog;
     state.single = single;
@@ -235,7 +242,7 @@ $ui = @'
         const link = [...document.querySelectorAll('a[href*="/search/"]')].find(a => {
             if (!visible(a) || a.origin !== location.origin || a.target === '_blank') return false;
             const m = a.pathname.match(/\/search\/([^/]+)(?:\/track)?\/?$/);
-            try { return m && norm(decodeURIComponent(m[1])) === norm(e.query); } catch { return false; }
+            try { return m && plain(decodeURIComponent(m[1])) === plain(e.query); } catch { return false; }
         });
         if (link) { link.click(); return {...state,opened:'search'}; }
         const albums = cards.filter(el => {
@@ -320,6 +327,17 @@ try {
             $state = Get-Ui 'focus'
             if (!$state.focused) { throw 'Search input could not be focused.' }
             $searchText = "$Artist $Title" -replace '\(Radio Edit\)$','Radio Edit'
+            $expected = @{ title = $Title; artist = $Artist; query = $searchText } | ConvertTo-Json -Compress
+            $null = Invoke-Cdp 'Input.insertText' @{text=$searchText}
+            $deadline = (Get-Date).AddSeconds(3)
+            do { Start-Sleep -Milliseconds 400; $state = Get-Ui } until ($state.ready -or (Get-Date) -ge $deadline)
+        }
+        if (!$state.ready -and !$state.namedRows -and !$state.albumFirst -and $state.queryMatch -and
+            ![string]::Equals($state.retryQuery, $searchText, [StringComparison]::Ordinal)) {
+            Write-Host 'Retrying search with normalized Latin spelling.'
+            $searchText = $state.retryQuery
+            $state = Get-Ui 'focus'
+            if (!$state.focused) { throw 'Search input could not be focused.' }
             $expected = @{ title = $Title; artist = $Artist; query = $searchText } | ConvertTo-Json -Compress
             $null = Invoke-Cdp 'Input.insertText' @{text=$searchText}
             $deadline = (Get-Date).AddSeconds(3)
