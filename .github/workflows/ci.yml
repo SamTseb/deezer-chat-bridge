@@ -36,6 +36,35 @@ jobs:
           Set-Content -LiteralPath $tmp -Value $js -Encoding UTF8
           node --check $tmp
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Check overlapping protocol requests
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dir = New-Item -ItemType Directory (Join-Path $env:RUNNER_TEMP 'bridge-test')
+          Copy-Item scripts/Handle-Link.ps1 $dir
+          @'
+          param($Artist,$Title,[scriptblock]$IsCurrent)
+          if ($Title -eq 'First') {
+              Set-Content "$PSScriptRoot/started" 'yes'
+              $limit = (Get-Date).AddSeconds(15)
+              while ((& $IsCurrent) -and (Get-Date) -lt $limit) { Start-Sleep -Milliseconds 100 }
+          }
+          if (& $IsCurrent) { Add-Content "$PSScriptRoot/played" $Title }
+          '@ | Set-Content "$dir/Deezer-Launcher-v4.ps1" -Encoding UTF8
+          function Start-TrackRequest($title) {
+              $json = @{artist='Artist';title=$title} | ConvertTo-Json -Compress
+              $encoded = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($json)).TrimEnd('=').Replace('+','-').Replace('/','_')
+              Start-Process powershell.exe -WorkingDirectory $dir.FullName -ArgumentList "-NoProfile -File ./Handle-Link.ps1 deezer-chat-play://play/$encoded" -PassThru
+          }
+          $first = Start-TrackRequest First
+          $limit = (Get-Date).AddSeconds(10)
+          while (!(Test-Path "$dir/started")) {
+              if ((Get-Date) -gt $limit) { throw 'First request failed to start' }
+              Start-Sleep -Milliseconds 100
+          }
+          $second = Start-TrackRequest Second
+          if (!$first.WaitForExit(20000) -or !$second.WaitForExit(20000)) { throw 'Request timeout' }
+          if ((Get-Content "$dir/played" -Raw).Trim() -ne 'Second') { throw 'Wrong request played' }
       - name: Package
         shell: pwsh
         run: |
