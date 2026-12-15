@@ -246,3 +246,42 @@ test('Named play control accepts by within the title',()=>{
   const label = 'Play Stand by Me by Artist';
   assert.deepEqual(playRows('Artist','Stand by Me',[label]),[[0,label]]);
 });
+
+for (const [payload,canonical] of [
+  ['eyJhcnRpc3QiOiJHaXBzeSBLaW5ncyIsInRpdGxlIjoiQmFtYm9sZW8ifQ','Bamboléo'],
+  ['eyJhcnRpc3QiOiJSaWNjaGkgZSBQb3ZlcmkiLCJ0aXRsZSI6IlNhcmHigJkgUGVyY2hlIFRpIEFtbyJ9','Sarà perché ti amo']
+]) {
+  test('original link, card, named button and media: '+canonical,()=>{
+    const click=runClick('https://www.deezer.com/track/0?utm_source=chatgpt.com#deezer-chat-play='+payload);
+    assert.equal(click.launched,'deezer-chat-play://play/'+payload);
+    const e=JSON.parse(Buffer.from(payload,'base64url'));
+    e.query=e.artist+' '+e.title;
+    const args=['Track • '+e.artist,'Play',e.query,e,canonical];
+    assert.equal(simulate(...args),1);
+    assert.equal(simulate(...args,{artist:e.artist,title:canonical.normalize('NFD')}),true);
+    const label='Play '+canonical+' by '+e.artist;
+    assert.deepEqual(playRows(e.artist,e.title,[label]),[[0,label]]);
+    assert.deepEqual(playRows(e.artist,e.title,['Play '+canonical+' (Remix) by '+e.artist]),[]);
+  });
+}
+test('Latin accents and apostrophe variants work in either direction',()=>{
+  for (const [artist,title,label] of [
+    ['Müller','Bamboléo','Play Bamboleo by Muller'],
+    ['Muller',"Sara' Perche Ti Amo",'Play Sarà perché ti amo by Müller'],
+    ['Artist',"Don't",'Play Don’t by Artist']
+  ]) assert.deepEqual(playRows(artist,title,[label]),[[0,label]]);
+});
+test('preserve internal punctuation, non-Latin marks and the actual search query',()=>{
+  assert.deepEqual(playRows('Artist',"Don't",['Play Dont by Artist']),[]);
+  assert.deepEqual(playRows('Artist','все',['Play всё by Artist']),[]);
+  assert.deepEqual(playRows('Artist','か',['Play が by Artist']),[]);
+  const e={artist:'Artist',title:'Été',query:'Artist Été'};
+  assert.equal(simulate('Track • Artist','Play','Artist Ete',e,'Été'),0);
+});
+
+test('fallback query removes trailing vowel apostrophe and retains internal apostrophes',()=>{
+  const state=vm.runInNewContext(ui,{MODE_JSON:'inspect',
+    EXPECTED_JSON:{artist:'Müller',title:'Sara’',query:'Müller Sara’ Don’t'},
+    navigator:{},location:{origin:'https://www.deezer.com'},document:{querySelectorAll:()=>[]}});
+  assert.equal(state.retryQuery,"Muller Sara Don't");
+});
