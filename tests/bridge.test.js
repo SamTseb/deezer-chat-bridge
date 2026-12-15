@@ -93,3 +93,29 @@ for (const [code, artist, title] of [
     assert.equal(simulate(...args, {artist:'Other',title}), false);
   });
 }
+
+test('SUPERPOWER: skip album and play only a unique matching track row', () => {
+  const e = {title:'SUPERPOWER', artist:'VALORANT', query:'VALORANT SUPERPOWER'};
+  const visible = {getClientRects: () => [1]};
+  const clicked = [];
+  const play = id => ({...visible, getAttribute:k => k==='aria-label'?'Play':null, click:()=>clicked.push(id)});
+  const album = {...visible, innerText:'SUPERPOWER\n\nAlbum • VALORANT, KISS OF LIFE, Mark Tuan',
+    querySelector:()=>({innerText:e.title}), contains:()=>false, querySelectorAll:()=>[play('album')]};
+  function track(artist) {
+    const row = {contains:()=>false, querySelectorAll:s => s.includes('/track/') ? [] : s.includes('artist') ?
+      [{...visible, innerText:artist}] : [play(artist)]};
+    return {...visible, innerText:e.title, closest:()=>row};
+  }
+  const run = (...items) => vm.runInNewContext(ui, {
+    EXPECTED_JSON:e, MODE_JSON:'play', navigator:{}, location:{origin:'https://www.deezer.com'},
+    getComputedStyle:()=>({}), document:{querySelectorAll:s =>
+      s.includes('search_field') ? [{...visible,value:e.query}] :
+      s.includes('top_result') ? [album] : s.includes('/track/') ? items : []}
+  });
+  run();
+  run(track('Other'));
+  run(track(e.artist),track(e.artist));
+  assert.deepEqual(clicked, []);
+  run(track('Other'),track(e.artist));
+  assert.deepEqual(clicked, ['VALORANT']);
+});
