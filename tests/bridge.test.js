@@ -153,7 +153,7 @@ test('Desktop /us/ catalog after album click: find an unmarked row by duration',
   const title = node('SUPERPOWER');
   const artist = node('VALORANT');
   const play = {...node(''),getAttribute:k=>k==='aria-label'?'Play':null,click:()=>clicks.push('track')};
-  const row = {...node('1 SUPERPOWER VALORANT 2:30'),querySelector:s=>s==='.masthead'?null:play,
+  const row = {...node('1 SUPERPOWER VALORANT 2:30'),querySelector:s=>s.includes('.masthead')?null:play,
     querySelectorAll:s=>s.startsWith('span')?[title,artist]:[play]};
   title.parentElement = row;
   const catalog = {querySelector:()=>null,querySelectorAll:s=>s.startsWith('p,')?[title]:[]};
@@ -176,4 +176,35 @@ test('In-Grid: preserve Radio Edit across punctuation variants and reject other 
   assert.equal(run('Tu es foutu [Radio Edit]'),1);
   assert.equal(run('Tu es foutu'),0);
   assert.equal(run('Tu es foutu (Club Mix)'),0);
+});
+
+test('In-Grid: duplicate Desktop search rows on /us/ use the first matching credit only', () => {
+  const clicks = [];
+  const node = innerText => ({innerText,getClientRects:()=>[1],closest:()=>null});
+  const e = {artist:'In-Grid',title:'Tu Es Foutu (Radio Edit)',query:'In-Grid Tu Es Foutu Radio Edit'};
+  const title = {...node(e.title),tagName:'H2'};
+  const row = i => ({...node(e.title),querySelectorAll:s => s.startsWith('h2')?[title]:
+    s.startsWith('span')?[title,node('In-Grid')]:[{...node(''),getAttribute:k=>k==='aria-label'?'Play':null,click:()=>clicks.push(i)}]});
+  vm.runInNewContext(ui,{MODE_JSON:'play',EXPECTED_JSON:e,navigator:{},getComputedStyle:()=>({}),
+    location:{origin:'https://www.deezer.com',pathname:'/us/'},
+    document:{querySelectorAll:s=>s.includes('search_field')?[{...node(''),value:e.query}]:
+      s.includes('[data-testid="row"]')?[row(1),row(2)]:[]}});
+  assert.deepEqual(clicks,[1]);
+});
+test('SUPERPOWER: data-testid masthead only plays a verified single-track release', () => {
+  const clicks = [];
+  const node = innerText => ({innerText,getClientRects:()=>[1]});
+  const catalog = {querySelectorAll:()=>[]};
+  const mast = {...node('SUPERPOWER 11 tracks'),querySelectorAll:s=>s.startsWith('a,')?[node('VALORANT')]:
+    [{...node(''),getAttribute:k=>k==='aria-label'?'Play':null,click:()=>clicks.push('play')}]};
+  const heading = {...node('SUPERPOWER'),closest:s=>s.includes('[data-testid="masthead"]')?mast:catalog};
+  const run = () => vm.runInNewContext(ui,{MODE_JSON:'play',
+    EXPECTED_JSON:{artist:'VALORANT',title:'SUPERPOWER',query:'VALORANT SUPERPOWER',browse:true},
+    navigator:{},getComputedStyle:()=>({}),location:{origin:'https://www.deezer.com',pathname:'/us/'},
+    document:{querySelectorAll:s=>s.includes(',h1,h2,')?[heading]:[]}});
+  run();
+  assert.deepEqual(clicks,[]);
+  mast.innerText='SUPERPOWER 1 track';
+  run();
+  assert.deepEqual(clicks,['play']);
 });
