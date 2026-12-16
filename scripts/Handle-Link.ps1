@@ -17,10 +17,23 @@ try {
         if ($value -isnot [string] -or [string]::IsNullOrWhiteSpace($value) -or $value.Length -gt 300 -or $value -match '[\x00-\x1F\x7F]') { throw 'Invalid track metadata.' }
     }
     $mutex = [System.Threading.Mutex]::new($false, 'Local\DeezerChatPlayPrototype1')
-    try { $locked = $mutex.WaitOne(0) } catch [System.Threading.AbandonedMutexException] { $locked = $true }
-    if (!$locked) { Write-Host 'Another playback request is running.'; return }
+    # Publish only a random ID. Serialize access separately from playback.
+    $gate = [Threading.Mutex]::new($false, 'Local\DeezerChatPlayLatest')
+    $latest = Join-Path $PSScriptRoot 'latest-request.txt'
+    $requestId = [guid]::NewGuid().ToString()
+    function Get-LatestRequest([switch]$Publish) {
+        try { $null = $gate.WaitOne() } catch [Threading.AbandonedMutexException] {}
+        try {
+            if ($Publish) { [IO.File]::WriteAllText($latest, $requestId) }
+            [IO.File]::ReadAllText($latest)
+        } finally { $gate.ReleaseMutex() }
+    }
+    $null = Get-LatestRequest -Publish
+    try { $locked = $mutex.WaitOne(70000) } catch [System.Threading.AbandonedMutexException] { $locked = $true }
+    if (!$locked) { throw 'Timed out waiting for playback.' }
+    if ((Get-LatestRequest) -ne $requestId) { return }
     "Started: $(Get-Date -Format o)" | Set-Content -LiteralPath $log -Encoding UTF8
-    & $launcher -Artist $data.artist -Title $data.title *>&1 | Out-String -Stream | ForEach-Object {
+    & $launcher -IsCurrent { (Get-LatestRequest) -eq $requestId } -Artist $data.artist -Title $data.title *>&1 | Out-String -Stream | ForEach-Object {
         Add-Content -LiteralPath $log -Value $_ -Encoding UTF8
         Write-Host $_
     }
@@ -32,5 +45,6 @@ try {
     exit 1
 } finally {
     if ($locked) { $mutex.ReleaseMutex() }
+    if ($gate) { $gate.Dispose() }
     if ($mutex) { $mutex.Dispose() }
 }
